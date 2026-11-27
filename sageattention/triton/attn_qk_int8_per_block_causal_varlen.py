@@ -29,7 +29,9 @@ def _attn_fwd_inner(acc, l_i, m_i, q, q_scale, kv_len,
     if STAGE == 1:
         lo, hi = 0, start_m * BLOCK_M
     elif STAGE == 2:
-        lo, hi = start_m * BLOCK_M, (start_m + 1) * BLOCK_M
+        # stop at kv_len: a key block wholly past it has no entry in K_scale, and reading one anyway
+        # turns the whole query block into NaN whenever that stray memory holds NaN or Inf
+        lo, hi = start_m * BLOCK_M, tl.minimum((start_m + 1) * BLOCK_M, kv_len)
         lo = tl.multiple_of(lo, BLOCK_M)
         K_scale_ptr += (lo // BLOCK_N) * H
         K_ptrs += stride_kn * lo

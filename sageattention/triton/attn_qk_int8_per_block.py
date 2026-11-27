@@ -48,7 +48,9 @@ def _attn_fwd_inner(acc, l_i, m_i, q, q_scale, qo_len, kv_len,
                 if mask_block.dtype == tl.int1:
                     qk = qk + tl.where(mask_block, 0, -1.0e6)
                 else:
-                    qk = qk + mask_block
+                    # qk is a base-2 exponent here (p = exp2(qk)) while the mask is in natural-log units:
+                    # added as is, a finite bias would act at only ln(2) of its strength
+                    qk = qk + mask_block.to(tl.float32) * 1.4426950408889634
             else:
                 qk += tl.where(k_mask, 0, -1.0e6)
 
@@ -79,8 +81,9 @@ def _attn_fwd(Q, K, V, Q_scale, K_scale, Out, mask, Lse,
               stride_vz, stride_vh, stride_vn,  
               stride_oz, stride_oh, stride_on, 
               stride_maskz, stride_maskh, stride_maskm, stride_maskn,
-              qo_len, kv_len, H: tl.constexpr, num_kv_groups: tl.constexpr,
-              HEAD_DIM: tl.constexpr,  
+              # H stays a runtime value: as a constexpr, every chunk size would compile its own kernel
+              qo_len, kv_len, H, num_kv_groups: tl.constexpr,
+              HEAD_DIM: tl.constexpr,
               BLOCK_M: tl.constexpr,  
               BLOCK_N: tl.constexpr,  
               STAGE: tl.constexpr,
@@ -128,12 +131,14 @@ def _attn_fwd(Q, K, V, Q_scale, K_scale, Out, mask, Lse,
         l_i = tl.log2(l_i) + m_i
         tl.store(lse_ptrs, l_i, mask = (offs_m < qo_len))
 
-def forward(q, k, v, q_scale, k_scale, tensor_layout="HND", attn_mask=None, output_dtype=torch.float16, return_lse=False):
+def forward(q, k, v, q_scale, k_scale, tensor_layout="HND", attn_mask=None, output_dtype=torch.float16, return_lse=False, o=None):
+    """``o``, when given, receives the result in place: any tensor shaped like ``q`` with a contiguous last dim."""
     BLOCK_M = 128
     BLOCK_N = 64
     stage = 1
 
-    o = torch.empty(q.shape, dtype=output_dtype, device=q.device)
+    if o is None:
+        o = torch.empty(q.shape, dtype=output_dtype, device=q.device)
 
     if tensor_layout == "HND":
         b, h_qo, qo_len, head_dim = q.shape
@@ -167,6 +172,12 @@ def forward(q, k, v, q_scale, k_scale, tensor_layout="HND", attn_mask=None, outp
     else:
         lse = torch.empty([0], dtype=torch.float32, device='cpu')
 
+    num_stages = 3 if head_dim == 64 else 4
+    if head_dim != 64 and attn_mask is not None and attn_mask.dtype != torch.bool:
+        # a float mask is one more pipelined tile: at head dim 128, four stages of it need 139276 bytes of
+        # shared memory, over the 101376 most GPUs allow. The stage count does not change the result.
+        num_stages = 3
+
     grid = (triton.cdiv(qo_len, BLOCK_M), h_qo, b)
     _attn_fwd[grid](
         q, k, v, q_scale, k_scale, o, attn_mask, lse,
@@ -180,6 +191,6 @@ def forward(q, k, v, q_scale, k_scale, tensor_layout="HND", attn_mask=None, outp
         BLOCK_M=BLOCK_M, BLOCK_N=BLOCK_N, HEAD_DIM=HEAD_DIM_K,  
         STAGE=stage, RETURN_LSE=return_lse,
         num_warps=4 if head_dim == 64 else 8,
-        num_stages=3 if head_dim == 64 else 4)
+        num_stages=num_stages)
 
     return o, lse

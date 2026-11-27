@@ -47,8 +47,14 @@ if not SKIP_CUDA_BUILD:
     # Supported NVIDIA GPU architectures.
     SUPPORTED_ARCHS = {"8.0", "8.6", "8.9", "9.0", "10.0", "12.0", "12.1"}
 
+    IS_WINDOWS = sys.platform == "win32"
+
     # Compiler flags.
-    CXX_FLAGS = ["-g", "-O3", "-fopenmp", "-lgomp", "-std=c++20", "-DENABLE_BF16"]
+    if IS_WINDOWS:
+        # cl does not understand the GCC spellings and drops each one with a D9002 warning
+        CXX_FLAGS = ["/std:c++20", "/Zc:preprocessor", "/DENABLE_BF16"]
+    else:
+        CXX_FLAGS = ["-g", "-O3", "-fopenmp", "-lgomp", "-std=c++20", "-DENABLE_BF16"]
     NVCC_FLAGS = [
         "-O3",
         "-std=c++20",
@@ -59,6 +65,9 @@ if not SKIP_CUDA_BUILD:
         "-Xptxas=-v",
         "-diag-suppress=174",
     ]
+    if IS_WINDOWS:
+        # the CCCL headers shipped with CUDA 13 refuse MSVC's traditional preprocessor
+        NVCC_FLAGS += ["-Xcompiler", "/Zc:preprocessor"]
 
     # Append flags from env if provided
     cxx_append = os.getenv("CXX_APPEND_FLAGS", "").strip()

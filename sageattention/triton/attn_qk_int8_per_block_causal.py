@@ -28,7 +28,9 @@ def _attn_fwd_inner(acc, l_i, m_i, q, q_scale, kv_len,
     if STAGE == 1:
         lo, hi = 0, start_m * BLOCK_M
     elif STAGE == 2:
-        lo, hi = start_m * BLOCK_M, (start_m + 1) * BLOCK_M
+        # stop at kv_len: a key block wholly past it has no entry in K_scale, and reading one anyway
+        # turns the whole query block into NaN whenever that stray memory holds NaN or Inf
+        lo, hi = start_m * BLOCK_M, tl.minimum((start_m + 1) * BLOCK_M, kv_len)
         lo = tl.multiple_of(lo, BLOCK_M)
         K_scale_ptr += lo // BLOCK_N
         K_ptrs += stride_kn * lo
@@ -71,7 +73,8 @@ def _attn_fwd(Q, K, V, Q_scale, K_scale, Out, Lse,
               stride_kz, stride_kh, stride_kn,  
               stride_vz, stride_vh, stride_vn,  
               stride_oz, stride_oh, stride_on,  
-              qo_len, kv_len, H:tl.constexpr, num_kv_groups:tl.constexpr, 
+              # H stays a runtime value: as a constexpr, every chunk size would compile its own kernel
+              qo_len, kv_len, H, num_kv_groups:tl.constexpr,
               HEAD_DIM: tl.constexpr,  
               BLOCK_M: tl.constexpr,  
               BLOCK_N: tl.constexpr,  
@@ -122,12 +125,14 @@ def _attn_fwd(Q, K, V, Q_scale, K_scale, Out, Lse,
         l_i = tl.log2(l_i) + m_i
         tl.store(lse_ptrs, l_i, mask = (offs_m < qo_len))
 
-def forward(q, k, v, q_scale, k_scale, tensor_layout="HND", output_dtype=torch.float16, return_lse=False):
+def forward(q, k, v, q_scale, k_scale, tensor_layout="HND", output_dtype=torch.float16, return_lse=False, o=None):
+    """``o``, when given, receives the result in place: any tensor shaped like ``q`` with a contiguous last dim."""
     BLOCK_M = 128
     BLOCK_N = 64
     stage = 3
 
-    o = torch.empty(q.shape, dtype=output_dtype, device=q.device)
+    if o is None:
+        o = torch.empty(q.shape, dtype=output_dtype, device=q.device)
 
     if tensor_layout == "HND":
         b, h_qo, qo_len, head_dim = q.shape

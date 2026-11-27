@@ -74,8 +74,8 @@ torch::Tensor qk_int8_sv_f8_accum_f32_fuse_v_scale_attn_inst_buf(torch::Tensor q
 
     CHECK_SHAPE(key, batch_size, kv_len, num_kv_heads, head_dim);
     CHECK_SHAPE(output, batch_size, qo_len, num_qo_heads, head_dim);
-    assert(value.size(1) == head_dim);
-    assert(value.size(2) == num_kv_heads);
+    TORCH_CHECK(value.size(1) == head_dim, "Tensor value must have head_dim elements at dimension 1");
+    TORCH_CHECK(value.size(2) == num_kv_heads, "Tensor value must have num_kv_heads elements at dimension 2");
   }
   else
   {
@@ -95,8 +95,8 @@ torch::Tensor qk_int8_sv_f8_accum_f32_fuse_v_scale_attn_inst_buf(torch::Tensor q
 
     CHECK_SHAPE(key, batch_size, num_kv_heads, kv_len, head_dim);
     CHECK_SHAPE(output, batch_size, num_qo_heads, qo_len, head_dim);
-    assert(value.size(2) == head_dim);
-    assert(value.size(1) == num_kv_heads);
+    TORCH_CHECK(value.size(2) == head_dim, "Tensor value must have head_dim elements at dimension 2");
+    TORCH_CHECK(value.size(1) == num_kv_heads, "Tensor value must have num_kv_heads elements at dimension 1");
   }
 
   if (num_qo_heads % num_kv_heads != 0) {
@@ -126,8 +126,8 @@ torch::Tensor qk_int8_sv_f8_accum_f32_fuse_v_scale_attn_inst_buf(torch::Tensor q
             constexpr int WARP_Q = 32;
             constexpr int WARP_K = 64;
 
-            assert(value.size(0) == batch_size);
-            assert(value.size(3) >= div_ceil(kv_len, CTA_K) * CTA_K);
+            TORCH_CHECK(value.size(0) == batch_size, "Tensor value must have the batch size of query");
+            TORCH_CHECK(value.size(3) >= div_ceil(kv_len, CTA_K) * CTA_K, "Tensor value must be padded to a multiple of ", CTA_K, " tokens at dimension 3");
 
             constexpr MaskMode mask_mode = IS_CAUSAL ? MaskMode::kCausal : MaskMode::kNone;
 

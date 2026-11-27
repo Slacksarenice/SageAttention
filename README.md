@@ -92,6 +92,8 @@ export EXT_PARALLEL=4 NVCC_APPEND_FLAGS="--threads 8" MAX_JOBS=32 # Optional
 python setup.py install
 ```
 
+On Windows, run the build from an "x64 Native Tools Command Prompt for VS" so that `cl` is on the path. CUDA 13 is supported there: its headers require MSVC's conforming preprocessor, which `setup.py` enables.
+
 To benchmark the speed against FlashAttention3, please compile FlashAttention3 from source:
 ```
 git clone https://github.com/Dao-AILab/flash-attention.git --recursive
@@ -107,6 +109,28 @@ attn_output = sageattn(q, k, v, tensor_layout="HND", is_causal=False)
 ```
 + `q, k, v` are **FP16/BF16** dtype with the shape `(batch_size, head_num, seq_len, head_dim)` using default `tensor_layout="HND"`. For shape `(batch_size, seq_len, head_num, head_dim)`, set `tensor_layout="NHD"`. 
 + `is_causal` determines the use of a causal mask.
++ `attn_mask` (bool, or a float added to the scores, broadcastable to `(batch_size, head_num, q_len, kv_len)`) is implemented by the Triton kernel only, so `sageattn` runs that kernel whenever a mask is passed. A masked call takes roughly 1.5 to 2 times as long as an unmasked one.
+
+### Memory
+Each call quantizes Q, K and V into temporaries that live next to the output. Large calls build them a few KV heads at a time, which keeps the temporaries near `temp_budget_mb` (128 MiB by default) however long the sequence is. Every quantization scale is per head, so the output is bit-identical for any budget.
+
+```python
+attn_output = sageattn(q, k, v, temp_budget_mb=64)            # lower allocated peak, a few percent slower on long sequences
+attn_output = sageattn(q, k, v, temp_budget_mb=float("inf"))  # never split
+
+import sageattention.core
+sageattention.core.DEFAULT_TEMP_BUDGET_MB = 256               # default for every call
+```
+
+Memory one `sageattn` call adds beyond its inputs, as peak allocated / reserved MiB, and its latency against never splitting. FP16, batch 1, RTX 5090, PyTorch 2.15 with CUDA 13.4; the output tensor alone is 190, 320 and 27 MiB for the three shapes.
+
+| heads × tokens × head_dim | never split | 128 (default) | 64 |
+| --- | --- | --- | --- |
+| 24 × 32400 × 128 | 475 / 512 | 285 / 320, +0% | 250 / 320, +4% |
+| 40 × 32760 × 128 | 800 / 930 | 440 / 450, +3% | 380 / 450, +3% |
+| 24 × 4608 × 128 | 69 / 84 | 69 / 84, +0% | 69 / 84, +0% |
+
+Reserved is the figure `nvidia-smi` reports. It moves in the allocator's block sizes, so a smaller budget lowers the allocated peak without always lowering it.
 
 ### Available APIs:
 + `sageattn`: Automatically selects the optimal kernel based on the GPU to achieve a good performance-accuracy trade-off.
